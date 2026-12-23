@@ -20,6 +20,14 @@ const SETTINGS_SAVE_BAR_TABS = ['allgemein', 'aussehen'];
 // gefasst als die Speichern-Leiste: nur auf "aussehen" sichtbar.
 const SETTINGS_RESET_BUTTON_TABS = ['aussehen'];
 
+// Diese Reiter lassen sich nur mit Anmeldung nutzen (serverseitig geprueft in
+// includes/auth.php::require_login(), hier nur die passende Anzeige dazu).
+// Spieler und "Meine Spiele" gehoeren zum normalen Spielbetrieb.
+const SETTINGS_LOGIN_TABS = ['allgemein', 'aussehen', 'zugang', 'backup'];
+let settingsLocked = false;
+let settingsNeedSetup = false;
+let currentTab = 'allgemein';
+
 function switchSettingsTab(tab) {
   document.querySelectorAll('#settings-tabs .settings-tabs__btn').forEach((b) => {
     b.setAttribute('aria-selected', String(b.dataset.tab === tab));
@@ -27,7 +35,10 @@ function switchSettingsTab(tab) {
   document.querySelectorAll('.settings-tab-panel').forEach((panel) => {
     panel.hidden = panel.dataset.tabPanel !== tab;
   });
-  document.getElementById('settings-save-bar').hidden = !SETTINGS_SAVE_BAR_TABS.includes(tab);
+  currentTab = tab;
+  document.getElementById('settings-save-bar').hidden = settingsLocked || !SETTINGS_SAVE_BAR_TABS.includes(tab);
+  document.getElementById('settings-locked').hidden = !settingsLocked || !SETTINGS_LOGIN_TABS.includes(tab)
+    || (settingsNeedSetup && tab === 'zugang'); // dort steht das Formular schon
   document.getElementById('reset-settings-btn').hidden = !SETTINGS_RESET_BUTTON_TABS.includes(tab);
 }
 
@@ -354,7 +365,12 @@ async function removeLogo(type) {
   const confirmed = window.confirm(window.t('settings.logo.removeConfirm'));
   if (!confirmed) return;
 
-  await fetch(`/api/logo.php?type=${type}`, { method: 'DELETE' });
+  const response = await fetch(`/api/logo.php?type=${type}`, { method: 'DELETE' });
+  if (!response.ok) {
+    const data = await response.json();
+    showLogoStatus(data.error || window.t('settings.access.saveFailed'));
+    return;
+  }
   currentSettings[`logo_${type}_ext`] = '';
   renderLogoPreviews(currentSettings);
   showLogoStatus(window.t('settings.logo.removeSuccess'));
@@ -381,6 +397,7 @@ async function loadSettings() {
   renderFlipColorFields(data.settings);
   renderLogoPreviews(data.settings);
   renderAccessSettings(data.settings);
+  renderLockState(data);
 }
 
 function collectFormValues() {
@@ -422,6 +439,10 @@ saveBtn.addEventListener('click', async () => {
     body: JSON.stringify(values),
   });
   const data = await response.json();
+  if (!response.ok) {
+    showStatus(data.error || window.t('settings.access.saveFailed'));
+    return;
+  }
   currentSettings = data.settings;
   renderColorFields(data.settings);
   renderFlipColorFields(data.settings);
@@ -439,6 +460,10 @@ resetBtn.addEventListener('click', async () => {
     body: JSON.stringify({ reset: true }),
   });
   const data = await response.json();
+  if (!response.ok) {
+    showStatus(data.error || window.t('settings.access.saveFailed'));
+    return;
+  }
   currentSettings = data.settings;
   appTitleInput.value = data.settings.app_title || '';
   soundEnabledInput.checked = data.settings.sound_enabled !== '0';
@@ -467,6 +492,40 @@ function renderAccessSettings(settings) {
   accessPasswordStatus.hidden = settings.access_password_set === '1';
 }
 
+const setupCodeField = document.getElementById('access-setup-code-field');
+const setupCodeInput = document.getElementById('access-setup-code-input');
+
+function renderLockState(data) {
+  const passwordSet = data.settings.access_password_set === '1';
+  settingsLocked = !data.logged_in;
+  settingsNeedSetup = !passwordSet;
+
+  document.getElementById('settings-locked-text').textContent = window.t(
+    passwordSet ? 'settings.access.loginRequired' : 'settings.access.setupRequired'
+  );
+  document.getElementById('settings-login-link').hidden = !passwordSet;
+  document.getElementById('settings-setup-btn').hidden = passwordSet;
+
+  // Ohne Passwort bleibt das Zugangsschutz-Formular bedienbar - genau dort
+  // wird es mit dem Einrichtungscode zum ersten Mal gesetzt.
+  setupCodeField.hidden = passwordSet;
+  accessSaveBtn.disabled = settingsLocked && passwordSet;
+
+  document.getElementById('backup-export-link').hidden = settingsLocked;
+  [
+    document.getElementById('backup-import-reveal-btn'),
+    logoSlots.square.uploadBtn, logoSlots.square.removeBtn,
+    logoSlots.banner.uploadBtn, logoSlots.banner.removeBtn,
+  ].forEach((btn) => { btn.disabled = settingsLocked; });
+
+  switchSettingsTab(currentTab);
+}
+
+document.getElementById('settings-setup-btn').addEventListener('click', () => {
+  switchSettingsTab('zugang');
+  setupCodeInput.focus();
+});
+
 function showAccessStatus(message) {
   accessStatusEl.textContent = message;
   setTimeout(() => {
@@ -491,6 +550,7 @@ accessSaveBtn.addEventListener('click', async () => {
   const values = { access_enabled: accessEnabledInput.checked ? '1' : '0' };
   if (password !== '') {
     values.new_password = password;
+    if (!setupCodeField.hidden) values.setup_code = setupCodeInput.value;
   }
 
   const response = await fetch('/api/settings.php', {
@@ -507,6 +567,8 @@ accessSaveBtn.addEventListener('click', async () => {
 
   currentSettings = data.settings;
   renderAccessSettings(data.settings);
+  renderLockState(data);
+  setupCodeInput.value = '';
   accessPasswordInput.value = '';
   accessPasswordConfirmInput.value = '';
   showAccessStatus(window.t('settings.savedStatus'));

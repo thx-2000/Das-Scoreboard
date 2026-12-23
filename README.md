@@ -120,6 +120,13 @@ Per FTP/SFTP/SSH (Datei-Zugriff, kein Web-Zugriff nötig) eine leere Datei
 `data/reset-password.txt` anlegen — beim nächsten Seitenaufruf wird der
 Zugangsschutz automatisch deaktiviert und die Marker-Datei entfernt.
 
+**Einstellungen und Backup verlangen immer eine Anmeldung**, auch wenn die
+Seite sonst offen nutzbar ist. Solange kein Passwort gesetzt ist, sind
+beide gesperrt. Das erste Passwort lässt sich nur mit dem Einrichtungscode
+setzen, den die App beim Öffnen der Einstellungen in
+`data/setup-code.txt` ablegt (per FTP/SFTP/SSH auslesen). So kann auf einer
+frischen Installation kein fremder Besucher das Passwort festlegen.
+
 ## Voraussetzungen beim Hoster
 
 - PHP 8.x mit aktivierter `pdo_sqlite`-Extension.
@@ -185,6 +192,9 @@ Testumgebung). Unter anderem umgesetzt:
   Pfad-Traversierung möglich.
 - Zugangsschutz-Session mit `HttpOnly`, `SameSite` und (unter HTTPS)
   `Secure`-Cookie, Schutz gegen Session-Fixation, bcrypt-Passwort-Hash.
+- Backup, Import, Einstellungen und Logo-Upload nur mit Anmeldung. Der
+  Import übernimmt ausschließlich Datenbank, Avatare und Logos; der
+  Passwort-Hash ist nicht im Backup enthalten.
 
 Trotzdem gilt wie bei jeder Software: keine Garantie auf absolute
 Fehlerfreiheit. Sicherheitsrelevante Hinweise gerne als Issue.
@@ -322,6 +332,13 @@ and every API endpoint. **Forgot the password?** Create an empty file
 needed) — on the next page load, access protection is automatically
 disabled and the marker file removed.
 
+**Settings and backup always require logging in**, even if the rest of the
+site is open to everyone. Both stay locked until a password is set. The
+first password can only be set with the setup code that the app writes to
+`data/setup-code.txt` when the settings are opened (read it via
+FTP/SFTP/SSH). This keeps strangers from claiming a fresh installation by
+setting the password themselves.
+
 ## Hosting requirements
 
 - PHP 8.x with the `pdo_sqlite` extension enabled.
@@ -383,6 +400,9 @@ things:
 - Access-protection session with `HttpOnly`, `SameSite`, and (under
   HTTPS) `Secure` cookie flags, protection against session fixation,
   bcrypt password hashing.
+- Backup, import, settings, and logo upload require logging in. Import
+  only accepts the database, avatars, and logos; the password hash is not
+  part of the backup.
 
 As with any software, that's not a guarantee of being bug-free.
 Security-relevant reports are welcome as an issue.

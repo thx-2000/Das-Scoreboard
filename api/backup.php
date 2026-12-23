@@ -9,10 +9,25 @@ require_once __DIR__ . '/../includes/state.php';
  * Server-Umzug oder als reines Sicherheitsnetz. Ein Import ERSETZT die
  * gesamte aktuelle Datenbank samt Bildern, deshalb serverseitige
  * Textbestaetigung zusaetzlich zur Bestaetigung im Frontend.
+ *
+ * Beides nur mit Anmeldung (require_login), auch wenn der Zugangsschutz fuer
+ * die uebrige Seite abgeschaltet ist.
  */
 
 const BACKUP_MAX_BYTES = 50 * 1024 * 1024;
 const BACKUP_CONFIRM_PHRASE = 'ERSETZEN';
+// Obergrenze fuer den entpackten Inhalt, damit eine kleine, stark
+// komprimierte ZIP-Datei nicht den Speicherplatz des Servers fuellt.
+const BACKUP_MAX_UNPACKED_BYTES = 250 * 1024 * 1024;
+// Der Zugangsschutz gehoert zur Installation, nicht zu den Spieldaten: er
+// wandert nicht mit ins Backup (der Passwort-Hash laege sonst in jeder
+// heruntergeladenen Datei) und wird von einem Import nicht veraendert.
+const BACKUP_ACCESS_KEYS = ['access_enabled', 'access_password_hash'];
+const BACKUP_IMAGE_MIME_BY_EXT = [
+    'png' => 'image/png',
+    'jpg' => 'image/jpeg',
+    'svg' => 'image/svg+xml',
+];
 
 function backup_data_dir(): string
 {
@@ -53,10 +68,70 @@ function backup_copy_dir(string $from, string $to): void
     }
 }
 
+/**
+ * Einzige Dateien, die ein Import annimmt - alles andere in der ZIP wird nie
+ * auf die Platte geschrieben (insbesondere keine .htaccess- oder PHP-Dateien).
+ */
+function backup_is_allowed_entry(string $name): bool
+{
+    return $name === 'scoreboard.sqlite'
+        || preg_match('#^avatars/[0-9]+\.(png|jpg)$#D', $name) === 1
+        || preg_match('#^logo-(square|banner)\.(png|jpg|svg)$#D', $name) === 1;
+}
+
+/** Endung und tatsaechlicher Inhalt muessen zusammenpassen. */
+function backup_is_valid_image(string $path): bool
+{
+    $ext = pathinfo($path, PATHINFO_EXTENSION);
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($path);
+    if ($mime !== (BACKUP_IMAGE_MIME_BY_EXT[$ext] ?? null)) {
+        return false;
+    }
+    return $ext === 'svg' || @getimagesize($path) !== false;
+}
+
+/**
+ * Schreibt die erlaubten Eintraege einzeln ins Staging-Verzeichnis. Bewusst
+ * nicht extractTo(): das wuerde alles entpacken, was in der ZIP steht.
+ */
+function backup_extract(ZipArchive $zip, string $stagingDir): bool
+{
+    $remaining = BACKUP_MAX_UNPACKED_BYTES;
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $name = $zip->getNameIndex($i);
+        if ($name === false || !backup_is_allowed_entry($name)) {
+            continue;
+        }
+        $target = $stagingDir . '/' . $name;
+        if (!is_dir(dirname($target))) {
+            mkdir(dirname($target), 0755, true);
+        }
+        $in = $zip->getStream($name);
+        $out = fopen($target, 'wb');
+        if ($in === false || $out === false) {
+            return false;
+        }
+        // Mitzaehlen statt der Groessenangabe in der ZIP zu vertrauen.
+        $copied = stream_copy_to_stream($in, $out, $remaining + 1);
+        fclose($in);
+        fclose($out);
+        if ($copied === false || $copied > $remaining) {
+            return false;
+        }
+        $remaining -= $copied;
+        if ($name !== 'scoreboard.sqlite' && !backup_is_valid_image($target)) {
+            unlink($target);
+        }
+    }
+    return true;
+}
+
+$pdo = get_db();
+require_login($pdo);
+
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
-    $pdo = get_db();
 
     // VACUUM INTO respektiert den WAL-Mode und liefert eine sauber
     // geschlossene, konsistente Momentaufnahme - statt evtl. noch
@@ -64,6 +139,13 @@ if ($method === 'GET') {
     $snapshotPath = tempnam(sys_get_temp_dir(), 'scoreboard_export_');
     unlink($snapshotPath);
     $pdo->exec('VACUUM INTO ' . $pdo->quote($snapshotPath));
+
+    // VACUUM danach, sonst stuende der geloeschte Hash noch in freien Seiten.
+    $snapshot = new PDO('sqlite:' . $snapshotPath);
+    $snapshot->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $snapshot->prepare('DELETE FROM settings WHERE key IN (?, ?)')->execute(BACKUP_ACCESS_KEYS);
+    $snapshot->exec('VACUUM');
+    $snapshot = null;
 
     $zipPath = tempnam(sys_get_temp_dir(), 'scoreboard_zip_');
     $zip = new ZipArchive();
@@ -118,21 +200,14 @@ if ($method === 'POST') {
         send_json(['error' => 'Datei ist keine gültige ZIP-Datei.'], 400);
     }
 
-    // Eintragsnamen vor dem Entpacken pruefen (Zip-Slip-Schutz) - ".."
-    // oder ein fuehrender "/" koennte sonst ausserhalb des Staging-
-    // Verzeichnisses schreiben.
-    for ($i = 0; $i < $zip->numFiles; $i++) {
-        $entryName = $zip->getNameIndex($i);
-        if ($entryName === false || str_contains($entryName, '..') || str_starts_with($entryName, '/')) {
-            $zip->close();
-            send_json(['error' => 'ZIP enthält ungültige Dateipfade.'], 400);
-        }
-    }
-
     $stagingDir = backup_data_dir() . '/import-staging-' . bin2hex(random_bytes(6));
     mkdir($stagingDir, 0755, true);
-    $zip->extractTo($stagingDir);
+    $extracted = backup_extract($zip, $stagingDir);
     $zip->close();
+    if (!$extracted) {
+        backup_rrmdir($stagingDir);
+        send_json(['error' => 'Backup-Datei ist beschädigt oder zu groß.'], 400);
+    }
 
     $sqlitePath = $stagingDir . '/scoreboard.sqlite';
     if (!is_file($sqlitePath)) {
@@ -154,8 +229,38 @@ if ($method === 'POST') {
                 throw new RuntimeException('Erwartete Tabelle fehlt: ' . $required);
             }
         }
+        // Die App legt selbst weder Trigger noch Views an - stehen welche in
+        // der Datei, ist sie nicht (nur) von hier.
+        if ((int) $check->query("SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')")->fetchColumn() > 0) {
+            throw new RuntimeException('Unerwartete Datenbank-Objekte.');
+        }
+
+        // Noch an der Kopie, nicht an der Live-Datenbank: Migrationen
+        // nachfahren (Backup evtl. aus aelterer Version), dann alle
+        // Einstellungen durch dieselbe Pruefung schicken wie im Formular.
+        run_migrations($check);
+        $importedSettings = $check->query('SELECT key, value FROM settings')->fetchAll(PDO::FETCH_KEY_PAIR);
+        $check->exec('DELETE FROM settings');
+        save_settings($check, array_diff_key($importedSettings, array_flip(BACKUP_ACCESS_KEYS)));
+
+        $setRaw = $check->prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+        foreach (['square', 'banner'] as $type) {
+            foreach (array_keys(BACKUP_IMAGE_MIME_BY_EXT) as $ext) {
+                if (is_file($stagingDir . '/logo-' . $type . '.' . $ext)) {
+                    $setRaw->execute(['logo_' . $type . '_ext', $ext]);
+                }
+            }
+        }
+        $currentSettings = get_settings($pdo);
+        foreach (BACKUP_ACCESS_KEYS as $key) {
+            $setRaw->execute([$key, $currentSettings[$key]]);
+        }
+        $setRaw = null;
+
         $gameCount = (int) $check->query('SELECT COUNT(*) FROM games')->fetchColumn();
         $playerCount = (int) $check->query('SELECT COUNT(*) FROM players')->fetchColumn();
+        // Alles in die eine Datei schreiben, bevor sie verschoben wird.
+        $check->exec('PRAGMA journal_mode = DELETE');
         $check = null;
     } catch (Throwable $e) {
         backup_rrmdir($stagingDir);
@@ -165,11 +270,10 @@ if ($method === 'POST') {
     // Sicherheitsnetz: aktuellen Stand vor dem Ersetzen automatisch lokal
     // wegsichern (nicht ueber die UI erreichbar, aber falls etwas schief
     // geht liegt der vorherige Stand noch auf dem Server).
-    $safetyDir = backup_data_dir() . '/pre-import-backup-' . date('Y-m-d-His');
+    $safetyDir = backup_data_dir() . '/pre-import-backup-' . date('Y-m-d-His') . '-' . bin2hex(random_bytes(3));
     mkdir($safetyDir, 0755, true);
-    if (is_file(backup_data_dir() . '/scoreboard.sqlite')) {
-        copy(backup_data_dir() . '/scoreboard.sqlite', $safetyDir . '/scoreboard.sqlite');
-    }
+    // VACUUM INTO statt copy(), damit auch Daten aus der WAL-Datei dabei sind.
+    $pdo->exec('VACUUM INTO ' . $pdo->quote($safetyDir . '/scoreboard.sqlite'));
     backup_copy_dir(backup_avatars_dir(), $safetyDir . '/avatars');
     foreach (['logo-square', 'logo-banner'] as $prefix) {
         foreach (glob(backup_data_dir() . '/' . $prefix . '.*') as $logoFile) {
@@ -205,14 +309,6 @@ if ($method === 'POST') {
     }
 
     backup_rrmdir($stagingDir);
-
-    // Frische, eigene Verbindung statt get_db()'s statischem Cache: der haelt
-    // sonst noch das alte (gerade ersetzte) Datei-Handle. Direkt danach
-    // Migrationen nachfahren, falls das Backup von einer aelteren Version
-    // stammt.
-    $restored = new PDO('sqlite:' . backup_data_dir() . '/scoreboard.sqlite');
-    $restored->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    run_migrations($restored);
 
     send_json(['ok' => true, 'games' => $gameCount, 'players' => $playerCount]);
 }

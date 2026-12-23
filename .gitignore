@@ -1,5 +1,6 @@
 data/*.sqlite
 data/*.sqlite-*
+data/setup-code.txt
 .DS_Store
 *.log
 .vscode/

@@ -16,6 +16,12 @@ require __DIR__ . '/includes/header.php';
       <button type="button" class="settings-tabs__btn" data-tab="backup" role="tab" aria-selected="false" data-i18n="settings.tabs.backup">Backup</button>
     </nav>
 
+    <section class="card" id="settings-locked" hidden>
+      <p class="hint-text" id="settings-locked-text"></p>
+      <a href="/login.php?redirect=%2Fsettings.php" class="btn btn--primary" id="settings-login-link" data-i18n="login.submitButton">Anmelden</a>
+      <button type="button" class="btn btn--primary" id="settings-setup-btn" data-i18n="settings.tabs.zugang">Zugangsschutz</button>
+    </section>
+
     <div class="settings-tab-panel" data-tab-panel="allgemein">
       <section class="card">
         <h2 data-i18n="settings.title.heading">Titel</h2>
@@ -384,6 +390,11 @@ require __DIR__ . '/includes/header.php';
         <p id="access-password-status" class="hint-text" data-i18n="settings.access.noPasswordSet">Es ist noch kein Passwort hinterlegt — der Schutz bleibt bis dahin wirkungslos.</p>
 
         <div class="form section-spacing">
+          <div id="access-setup-code-field" class="form" hidden>
+            <label for="access-setup-code-input" data-i18n="settings.access.setupCodeLabel">Einrichtungscode</label>
+            <input type="text" id="access-setup-code-input" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <p class="hint-text" data-i18n="settings.access.setupCodeHint">Steht auf dem Server in der Datei data/setup-code.txt und wird nur für das erste Passwort gebraucht.</p>
+          </div>
           <label for="access-password-input" data-i18n="settings.access.passwordLabel">Neues Passwort</label>
           <input type="password" id="access-password-input" autocomplete="new-password">
           <label for="access-password-confirm-input" data-i18n="settings.access.passwordConfirmLabel">Passwort wiederholen</label>
@@ -405,7 +416,7 @@ require __DIR__ . '/includes/header.php';
 
         <h3 data-i18n="settings.backup.exportHeading">Backup herunterladen</h3>
         <p class="hint-text" data-i18n="settings.backup.exportHint">Enthält die komplette Datenbank sowie alle Avatar-Bilder und das Logo.</p>
-        <a href="/api/backup.php" class="btn btn--ghost" data-i18n="settings.backup.exportButton">Backup herunterladen</a>
+        <a href="/api/backup.php" id="backup-export-link" class="btn btn--ghost" data-i18n="settings.backup.exportButton">Backup herunterladen</a>
 
         <h3 class="section-spacing" data-i18n="settings.backup.importHeading">Backup wiederherstellen</h3>
         <p class="hint-text" data-i18n="settings.backup.importWarning">Achtung: Ein Import ersetzt alle aktuellen Spieler, Spiele, Avatare und Logos unwiderruflich durch den Inhalt der Backup-Datei.</p>

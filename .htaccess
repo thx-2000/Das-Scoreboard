@@ -8,8 +8,8 @@
     php_flag log_errors on
 </IfModule>
 
-# VERSION-Datei und SQLite-Dateien niemals direkt ausliefern
-<FilesMatch "^(VERSION|.*\.sqlite.*)$">
+# VERSION-Datei, SQLite-Dateien und Einrichtungscode niemals direkt ausliefern
+<FilesMatch "^(VERSION|setup-code\.txt|.*\.sqlite.*)$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

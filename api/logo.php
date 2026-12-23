@@ -69,6 +69,9 @@ if ($method === 'GET') {
     exit;
 }
 
+// Anzeigen darf jeder, der die Seite sieht - aendern nur mit Anmeldung.
+require_login($pdo);
+
 if ($method === 'POST') {
     if (!isset($_FILES['logo']) || $_FILES['logo']['error'] !== UPLOAD_ERR_OK) {
         send_json(['error' => 'Kein gültiger Datei-Upload.'], 400);

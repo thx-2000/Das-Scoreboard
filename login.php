@@ -19,9 +19,10 @@ if (!str_starts_with($redirect, '/') || str_starts_with($redirect, '//')) {
     $redirect = '/index.php';
 }
 
-// Bereits angemeldet oder Zugangsschutz gar nicht aktiv - Login-Seite hier
-// nicht noetig, direkt weiterleiten.
-if (!empty($_SESSION['scoreboard_authenticated']) || $settings['access_enabled'] !== '1' || $settings['access_password_hash'] === '') {
+// Bereits angemeldet oder noch gar kein Passwort hinterlegt - dann direkt
+// weiterleiten. access_enabled spielt hier bewusst keine Rolle: auch auf einer
+// offen nutzbaren Seite braucht man die Anmeldung fuer Einstellungen/Backup.
+if (!empty($_SESSION['scoreboard_authenticated']) || $settings['access_password_hash'] === '') {
     header('Location: ' . $redirect);
     exit;
 }
